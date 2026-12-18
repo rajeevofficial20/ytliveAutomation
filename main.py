@@ -59,9 +59,10 @@ DAILY_THEMES = [
 TODAY_THEME = DAILY_THEMES[DAY_OF_YEAR % len(DAILY_THEMES)]
 
 GEMINI_MODELS = [
-    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
     "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+    "gemini-2.5-flash",
 ]
 
 FALLBACK_QUESTIONS = [
@@ -637,7 +638,7 @@ def get_youtube_service():
 
 
 def create_and_bind_live_broadcast(youtube, thumb_jpg: Path) -> tuple[str, str]:
-    now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_utc = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
     title = f"LIVE GK Quiz Test | {DATE_STR} | SSC UPSC Railway GK #shorts #gk"[:100]
     description = (
         f"Daily Live GK / GS Quiz ({DATE_STR})\n"
@@ -761,4 +762,15 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import traceback
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+    try:
+        main()
+    except Exception as exc:
+        print("\n[FATAL ERROR]", exc, flush=True)
+        traceback.print_exc(file=sys.stdout)
+        sys.stdout.flush()
+        sys.exit(1)
