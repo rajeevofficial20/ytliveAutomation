@@ -1,0 +1,11 @@
+client_secret.json
+token.json
+.env
+__pycache__/
+*.pyc
+build/
+*.mp4
+*.mp3
+*.wav
+*.png
+*.jpg

@@ -1,0 +1,64 @@
+name: Daily GK Shorts Live (2 Hours)
+
+on:
+  # Backup GitHub schedule (UTC). 13:30 UTC = 7:00 PM IST.
+  # For exact-minute daily start, trigger workflow_dispatch via cron-job.org (see README).
+  schedule:
+    - cron: '30 13 * * *'
+
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: 'Live stream duration in minutes (default 120 = 2 hours)'
+        required: false
+        default: '120'
+      num_questions:
+        description: 'Number of unique daily GK questions per cycle (default 25)'
+        required: false
+        default: '25'
+      privacy:
+        description: 'YouTube broadcast privacy (public / unlisted / private)'
+        required: false
+        default: 'public'
+      dry_run:
+        description: 'Generate video only without going live (true / false)'
+        required: false
+        default: 'false'
+
+jobs:
+  run-daily-gk-live:
+    runs-on: ubuntu-latest
+    # 150 min gives headroom for ~3 min render + 120 min live + graceful stop
+    timeout-minutes: 150
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg and Hindi/English fonts
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-extra fonts-dejavu-core
+
+      - name: Install Python dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Generate Daily GK Quiz & Stream Live to YouTube
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          DURATION_MINUTES: ${{ github.event.inputs.duration_minutes || '120' }}
+          NUM_QUESTIONS: ${{ github.event.inputs.num_questions || '25' }}
+          PRIVACY_STATUS: ${{ github.event.inputs.privacy || 'public' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          python main.py
