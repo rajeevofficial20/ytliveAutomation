@@ -222,21 +222,67 @@ Strict rules:
 # ==============================
 # Step 2: Audio Helpers (Edge-TTS + Procedural Tick/Chime WAV)
 # ==============================
-async def _tts_async(text: str, out_mp3: Path):
-    communicate = edge_tts.Communicate(text, voice=TTS_VOICE, rate="+6%")
+FALLBACK_VOICES = [TTS_VOICE, "hi-IN-SwaraNeural", "en-IN-PrabhatNeural"]
+
+
+async def _tts_async(text: str, out_mp3: Path, voice: str):
+    communicate = edge_tts.Communicate(text, voice=voice, rate="+6%")
     await communicate.save(str(out_mp3))
 
 
+def _google_tts_fallback(text: str, out_mp3: Path) -> bool:
+    """Free Google TTS HTTP fallback when Microsoft Edge-TTS rate-limits datacenter IPs."""
+    try:
+        # Split into <=180 char chunks on punctuation/spaces
+        words = text.split()
+        chunks, cur = [], ""
+        for w in words:
+            if len(cur) + len(w) + 1 <= 175:
+                cur = f"{cur} {w}".strip()
+            else:
+                if cur:
+                    chunks.append(cur)
+                cur = w
+        if cur:
+            chunks.append(cur)
+
+        audio_bytes = bytearray()
+        for chunk in chunks:
+            r = requests.get(
+                "https://translate.google.com/translate_tts",
+                params={"ie": "UTF-8", "client": "tw-ob", "tl": "hi", "q": chunk},
+                headers={"User-Agent": "Mozilla/5.0"},
+                timeout=20,
+            )
+            if r.status_code == 200 and len(r.content) > 200:
+                audio_bytes.extend(r.content)
+            else:
+                return False
+        if len(audio_bytes) > 500:
+            out_mp3.write_bytes(bytes(audio_bytes))
+            return True
+    except Exception as e:
+        print(f"[WARN] Google TTS fallback error: {e}")
+    return False
+
+
 def make_tts(text: str, out_mp3: Path):
-    for attempt in range(3):
+    # Polite pause avoids Microsoft Edge-TTS rate limiting on GitHub Actions IPs
+    time.sleep(0.8)
+    for attempt, voice in enumerate(FALLBACK_VOICES, start=1):
         try:
-            asyncio.run(_tts_async(text, out_mp3))
+            asyncio.run(_tts_async(text, out_mp3, voice))
             if out_mp3.exists() and out_mp3.stat().st_size > 500:
                 return
         except Exception as e:
-            print(f"[WARN] Edge-TTS attempt {attempt + 1} failed: {e}")
-            time.sleep(2)
-    # Fallback silent audio if TTS fails
+            print(f"[WARN] Edge-TTS ({voice}) attempt {attempt} failed: {e}")
+            time.sleep(1.5 * attempt)
+
+    print("[INFO] Switching to Google Hindi TTS fallback for this line...")
+    if _google_tts_fallback(text, out_mp3):
+        return
+
+    # Last-resort silent audio if both TTS services fail
     subprocess.run(
         [
             "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
