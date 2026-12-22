@@ -1,11 +1,8 @@
 name: Daily GK Shorts Live (2 Hours)
 
 on:
-  # Backup GitHub schedule (UTC). 13:30 UTC = 7:00 PM IST.
-  # For exact-minute daily start, trigger workflow_dispatch via cron-job.org (see README).
-  schedule:
-    - cron: '30 13 * * *'
-
+  # Built-in GitHub schedule hata diya hai taaki kabhi random start na ho.
+  # Ab sirf cron-job.org (ya manual Run workflow) se din mein 1 baar chalega.
   workflow_dispatch:
     inputs:
       duration_minutes:
@@ -25,10 +22,14 @@ on:
         required: false
         default: 'false'
 
+# Ek time par kabhi 2 live ek saath nahi chalenge
+concurrency:
+  group: daily-gk-live
+  cancel-in-progress: false
+
 jobs:
   run-daily-gk-live:
     runs-on: ubuntu-latest
-    # 150 min gives headroom for ~3 min render + 120 min live + graceful stop
     timeout-minutes: 150
 
     steps:
@@ -61,4 +62,4 @@ jobs:
           PRIVACY_STATUS: ${{ github.event.inputs.privacy || 'public' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: |
-          python main.py
+          python -u main.py
