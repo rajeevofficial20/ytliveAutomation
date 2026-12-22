@@ -10,9 +10,9 @@ on:
         required: false
         default: '120'
       num_questions:
-        description: 'Number of unique daily GK questions per cycle (default 25)'
+        description: 'Number of unique daily GK questions per cycle (default 220)'
         required: false
-        default: '25'
+        default: '220'
       privacy:
         description: 'YouTube broadcast privacy (public / unlisted / private)'
         required: false
@@ -30,7 +30,7 @@ concurrency:
 jobs:
   run-daily-gk-live:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 160
 
     steps:
       - name: Checkout repository
@@ -58,7 +58,7 @@ jobs:
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           DURATION_MINUTES: ${{ github.event.inputs.duration_minutes || '120' }}
-          NUM_QUESTIONS: ${{ github.event.inputs.num_questions || '25' }}
+          NUM_QUESTIONS: ${{ github.event.inputs.num_questions || '220' }}
           PRIVACY_STATUS: ${{ github.event.inputs.privacy || 'public' }}
           DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: |
