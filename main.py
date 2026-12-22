@@ -8,8 +8,10 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import wave
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import edge_tts
@@ -27,10 +29,10 @@ WIDTH = 720
 HEIGHT = 1280
 FPS = 30
 COUNTDOWN_SECONDS = 5
-REVEAL_SECONDS = 4
+REVEAL_SECONDS = 5
 
 DURATION_MINUTES = int(os.getenv("DURATION_MINUTES", "120"))
-NUM_QUESTIONS = int(os.getenv("NUM_QUESTIONS", "25"))
+NUM_QUESTIONS = int(os.getenv("NUM_QUESTIONS", "120"))
 PRIVACY_STATUS = os.getenv("PRIVACY_STATUS", "public").strip().lower()
 DRY_RUN = os.getenv("DRY_RUN", "false").strip().lower() == "true"
 
@@ -150,14 +152,12 @@ def wrap_text(draw: ImageDraw.ImageDraw, text: str, font, max_width: int) -> lis
 # ==============================
 # Step 1: Generate Daily GK Quiz via Gemini Free API
 # ==============================
-def generate_daily_questions(count: int) -> list[dict]:
-    if not GEMINI_API_KEY:
-        print("[WARN] GEMINI_API_KEY missing. Using fallback GK questions.")
-        return FALLBACK_QUESTIONS[:count]
-
-    prompt = f"""Generate {count} unique, engaging, exam-relevant Indian GK multiple-choice quiz questions in Hinglish (Hindi written clearly in English/Latin alphabet so it displays cleanly on all screens and sounds natural in Indian TTS).
+def _fetch_question_batch(batch_size: int, theme: str, avoid_questions: list[str]) -> list[dict]:
+    avoid_sample = "; ".join(avoid_questions[-40:]) if avoid_questions else "None"
+    prompt = f"""Generate {batch_size} unique, engaging, exam-relevant Indian GK multiple-choice quiz questions in Hinglish (Hindi written clearly in English/Latin alphabet so it displays cleanly on all screens and sounds natural in Indian TTS).
 Today's Date: {DATE_STR}
-Today's Focus Theme: {TODAY_THEME}
+Batch Focus Theme: {theme}
+Do NOT repeat any of these already-generated questions: {avoid_sample}
 
 Strict rules:
 - Return ONLY a valid JSON array of objects, with no markdown fences and no extra text.
@@ -167,13 +167,13 @@ Strict rules:
   - "answer_index": integer 0, 1, 2, or 3
   - "explanation": string (1 short sentence in Hinglish, max 90 characters)
 - Fact-check carefully so every answer is 100% accurate.
-- Avoid repeating topics within the list.
+- Every question in this batch must cover a completely different fact/topic.
 """
 
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.8,
+            "temperature": 0.9,
             "responseMimeType": "application/json",
         },
     }
@@ -182,7 +182,7 @@ Strict rules:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for attempt in range(3):
             try:
-                print(f"[INFO] Requesting {count} GK questions from {model} (attempt {attempt + 1})...")
+                print(f"[INFO] Requesting {batch_size} GK questions ({theme[:28]}...) from {model} (attempt {attempt + 1})...")
                 resp = requests.post(
                     url,
                     headers={"x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json"},
@@ -207,15 +207,50 @@ Strict rules:
                             q.setdefault("explanation", "")
                             valid.append(q)
                     if len(valid) >= 5:
-                        print(f"[OK] Generated {len(valid)} verified daily GK questions via {model}.")
-                        return valid[:count]
+                        return valid
                 else:
-                    print(f"[WARN] {model} HTTP {resp.status_code}: {resp.text[:180]}")
+                    print(f"[WARN] {model} HTTP {resp.status_code}: {resp.text[:160]}")
             except Exception as e:
                 print(f"[WARN] {model} error: {e}")
-            time.sleep(3 * (attempt + 1))
+            time.sleep(2 * (attempt + 1))
+    return []
 
-    print("[WARN] All Gemini models failed. Falling back to built-in GK questions.")
+
+def generate_daily_questions(count: int) -> list[dict]:
+    if not GEMINI_API_KEY:
+        print("[WARN] GEMINI_API_KEY missing. Using fallback GK questions.")
+        return FALLBACK_QUESTIONS[:count]
+
+    collected: list[dict] = []
+    seen_norm: set[str] = set()
+    batch_size = 25
+    max_batches = math.ceil(count / batch_size) + 2
+
+    for b in range(max_batches):
+        if len(collected) >= count:
+            break
+        remaining = count - len(collected)
+        req_n = min(batch_size, max(10, remaining))
+        theme = DAILY_THEMES[(DAY_OF_YEAR + b) % len(DAILY_THEMES)]
+        batch = _fetch_question_batch(req_n, theme, [q["question"] for q in collected])
+        added = 0
+        for q in batch:
+            norm = re.sub(r"[^a-z0-9]+", "", q["question"].lower())[:60]
+            if norm and norm not in seen_norm:
+                seen_norm.add(norm)
+                collected.append(q)
+                added += 1
+                if len(collected) >= count:
+                    break
+        print(f"[OK] Batch {b + 1}: +{added} unique questions (total {len(collected)}/{count}).")
+        if b < max_batches - 1 and len(collected) < count:
+            time.sleep(1.5)
+
+    if len(collected) >= 5:
+        print(f"[OK] Total verified unique daily GK questions ready: {len(collected)}")
+        return collected[:count]
+
+    print("[WARN] Gemini generation failed. Falling back to built-in GK questions.")
     return FALLBACK_QUESTIONS[:count]
 
 
@@ -266,9 +301,17 @@ def _google_tts_fallback(text: str, out_mp3: Path) -> bool:
     return False
 
 
+_TTS_LOCK = threading.Lock()
+
+
 def make_tts(text: str, out_mp3: Path):
-    # Polite pause avoids Microsoft Edge-TTS rate limiting on GitHub Actions IPs
-    time.sleep(0.8)
+    with _TTS_LOCK:
+        # Polite pause avoids Microsoft Edge-TTS rate limiting on GitHub Actions IPs
+        time.sleep(0.5)
+        _make_tts_unlocked(text, out_mp3)
+
+
+def _make_tts_unlocked(text: str, out_mp3: Path):
     for attempt, voice in enumerate(FALLBACK_VOICES, start=1):
         try:
             asyncio.run(_tts_async(text, out_mp3, voice))
@@ -621,6 +664,13 @@ def build_question_clip(idx: int, total: int, q_data: dict, work_dir: Path, tick
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
+    # Cleanup intermediate files for this question to keep disk usage small for 100-250+ questions
+    for tmp in work_dir.glob(f"{prefix}_*"):
+        if tmp != final_q_mp4:
+            try:
+                tmp.unlink()
+            except Exception:
+                pass
     return final_q_mp4
 
 
@@ -637,12 +687,23 @@ def build_daily_episode(questions: list[dict]) -> tuple[Path, Path]:
     thumb_jpg = BUILD_DIR / "thumbnail.jpg"
     render_thumbnail(thumb_jpg)
 
-    clip_paths = []
     total = len(questions)
-    for idx, q_data in enumerate(questions, start=1):
-        print(f"[RENDER] Building Question {idx}/{total}...")
-        clip = build_question_clip(idx, total, q_data, BUILD_DIR, tick_wav, ding_wav)
-        clip_paths.append(clip)
+    clip_map: dict[int, Path] = {}
+    workers = min(4, max(1, os.cpu_count() or 2))
+    print(f"[RENDER] Building {total} unique GK questions using {workers} parallel workers...")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        future_to_idx = {
+            pool.submit(build_question_clip, idx, total, q_data, BUILD_DIR, tick_wav, ding_wav): idx
+            for idx, q_data in enumerate(questions, start=1)
+        }
+        done_count = 0
+        for fut in as_completed(future_to_idx):
+            idx = future_to_idx[fut]
+            clip_map[idx] = fut.result()
+            done_count += 1
+            if done_count % 10 == 0 or done_count == total:
+                print(f"[RENDER] Completed {done_count}/{total} questions...")
+    clip_paths = [clip_map[i] for i in range(1, total + 1)]
 
     master_list = BUILD_DIR / "episode_concat.txt"
     with open(master_list, "w", encoding="utf-8") as f:
