@@ -257,7 +257,11 @@ def generate_daily_questions(count: int) -> list[dict]:
 # ==============================
 # Step 2: Audio Helpers (Edge-TTS + Procedural Tick/Chime WAV)
 # ==============================
-FALLBACK_VOICES = [TTS_VOICE, "hi-IN-SwaraNeural", "en-IN-PrabhatNeural"]
+FALLBACK_VOICES = ["hi-IN-SwaraNeural", "en-IN-PrabhatNeural", TTS_VOICE]
+_PREFERRED_VOICE_IDX = 0
+_VOICE_LOCK = threading.Lock()
+# Allow 3 concurrent TTS requests instead of strictly 1 at a time
+_TTS_SEM = threading.Semaphore(3)
 
 
 async def _tts_async(text: str, out_mp3: Path, voice: str):
@@ -268,7 +272,6 @@ async def _tts_async(text: str, out_mp3: Path, voice: str):
 def _google_tts_fallback(text: str, out_mp3: Path) -> bool:
     """Free Google TTS HTTP fallback when Microsoft Edge-TTS rate-limits datacenter IPs."""
     try:
-        # Split into <=180 char chunks on punctuation/spaces
         words = text.split()
         chunks, cur = [], ""
         for w in words:
@@ -287,7 +290,7 @@ def _google_tts_fallback(text: str, out_mp3: Path) -> bool:
                 "https://translate.google.com/translate_tts",
                 params={"ie": "UTF-8", "client": "tw-ob", "tl": "hi", "q": chunk},
                 headers={"User-Agent": "Mozilla/5.0"},
-                timeout=20,
+                timeout=15,
             )
             if r.status_code == 200 and len(r.content) > 200:
                 audio_bytes.extend(r.content)
@@ -301,25 +304,28 @@ def _google_tts_fallback(text: str, out_mp3: Path) -> bool:
     return False
 
 
-_TTS_LOCK = threading.Lock()
-
-
 def make_tts(text: str, out_mp3: Path):
-    with _TTS_LOCK:
-        # Polite pause avoids Microsoft Edge-TTS rate limiting on GitHub Actions IPs
-        time.sleep(0.5)
+    with _TTS_SEM:
         _make_tts_unlocked(text, out_mp3)
 
 
 def _make_tts_unlocked(text: str, out_mp3: Path):
-    for attempt, voice in enumerate(FALLBACK_VOICES, start=1):
+    global _PREFERRED_VOICE_IDX
+    with _VOICE_LOCK:
+        start_idx = _PREFERRED_VOICE_IDX
+    order = [(start_idx + i) % len(FALLBACK_VOICES) for i in range(len(FALLBACK_VOICES))]
+
+    for idx in order:
+        voice = FALLBACK_VOICES[idx]
         try:
             asyncio.run(_tts_async(text, out_mp3, voice))
             if out_mp3.exists() and out_mp3.stat().st_size > 500:
+                with _VOICE_LOCK:
+                    _PREFERRED_VOICE_IDX = idx
                 return
         except Exception as e:
-            print(f"[WARN] Edge-TTS ({voice}) attempt {attempt} failed: {e}")
-            time.sleep(1.5 * attempt)
+            print(f"[WARN] Edge-TTS ({voice}) failed: {e}")
+            time.sleep(0.4)
 
     print("[INFO] Switching to Google Hindi TTS fallback for this line...")
     if _google_tts_fallback(text, out_mp3):
